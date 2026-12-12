@@ -84,6 +84,11 @@ section { margin-bottom: 32px; }
 .title-input { flex: 1; font-size: 20px; font-weight: 600; border-color: transparent; background: transparent; }
 .title-input:hover:not(:read-only) { border-color: var(--border); }
 .status { white-space: nowrap; }
+.conflict-banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
+  padding: 10px 14px; border: 1px solid #f5c2bd; background: #fdecea; color: #8a1f17;
+  border-radius: var(--radius); font-size: 14px;
+}
 .toolbar {
   display: flex; align-items: center; gap: 2px; flex-wrap: wrap; padding: 6px; background: #fff;
   border: 1px solid var(--border); border-radius: var(--radius); position: sticky; top: 53px; z-index: 5;

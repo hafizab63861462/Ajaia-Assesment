@@ -10,9 +10,10 @@ const MAX_CONTENT_BYTES = 2 * 1024 * 1024; // 2 MB of HTML
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB file
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, extra) {
     super(message);
     this.status = status;
+    this.extra = extra;
   }
 }
 
@@ -46,7 +47,7 @@ export function createApp(db, { staticDir } = {}) {
     ),
     insertDoc: db.prepare('INSERT INTO documents (id, owner_id, title, content) VALUES (?, ?, ?, ?)'),
     updateDoc: db.prepare(
-      "UPDATE documents SET title = ?, content = ?, updated_at = datetime('now') WHERE id = ?"
+      "UPDATE documents SET title = ?, content = ?, version = version + 1, updated_at = datetime('now') WHERE id = ? AND version = ?"
     ),
     deleteDoc: db.prepare('DELETE FROM documents WHERE id = ?'),
     sharesFor: db.prepare(
@@ -103,6 +104,7 @@ export function createApp(db, { staticDir } = {}) {
     id: doc.id,
     title: doc.title,
     content: doc.content,
+    version: doc.version,
     ownerId: doc.owner_id,
     createdAt: doc.created_at,
     updatedAt: doc.updated_at,
@@ -149,7 +151,18 @@ export function createApp(db, { staticDir } = {}) {
     const { doc, access } = loadDoc(req, 'editor');
     const title = req.body?.title !== undefined ? validateTitle(req.body.title) : doc.title;
     const content = req.body?.content !== undefined ? validateContent(req.body.content) : doc.content;
-    q.updateDoc.run(title, content, doc.id);
+    const baseVersion = req.body?.baseVersion;
+    if (baseVersion !== undefined && !Number.isInteger(baseVersion)) {
+      throw new HttpError(400, 'baseVersion must be an integer');
+    }
+    const conflict = () =>
+      new HttpError(409, 'This document was changed by someone else.', {
+        document: serializeDoc(q.doc.get(doc.id), access),
+      });
+    if (baseVersion !== undefined && baseVersion !== doc.version) throw conflict();
+    // The WHERE version = ? guard keeps the check-and-update atomic.
+    const { changes } = q.updateDoc.run(title, content, doc.id, doc.version);
+    if (changes === 0) throw conflict();
     res.json({ document: serializeDoc(q.doc.get(doc.id), access) });
   });
 
@@ -216,7 +229,7 @@ export function createApp(db, { staticDir } = {}) {
     if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Request is too large' });
     const status = err.status || 500;
     if (status >= 500) console.error(err);
-    res.status(status).json({ error: status >= 500 ? 'Something went wrong' : err.message });
+    res.status(status).json({ error: status >= 500 ? 'Something went wrong' : err.message, ...(status < 500 && err.extra) });
   });
 
   return app;

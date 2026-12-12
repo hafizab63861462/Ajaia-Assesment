@@ -30,6 +30,7 @@ export function openDb(path = process.env.DB_PATH || 'data/app.db') {
       owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       title TEXT NOT NULL,
       content TEXT NOT NULL DEFAULT '',
+      version INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -43,6 +44,11 @@ export function openDb(path = process.env.DB_PATH || 'data/app.db') {
     CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id);
     CREATE INDEX IF NOT EXISTS idx_shares_user ON shares(user_id);
   `);
+  // Migration for databases created before optimistic concurrency was added.
+  const docColumns = db.prepare('PRAGMA table_info(documents)').all();
+  if (!docColumns.some((c) => c.name === 'version')) {
+    db.exec('ALTER TABLE documents ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
+  }
   const insert = db.prepare('INSERT OR IGNORE INTO users (id, email, name) VALUES (?, ?, ?)');
   for (const u of SEED_USERS) insert.run(u.id, u.email, u.name);
   return db;

@@ -119,3 +119,38 @@ test('imports .md and .txt files as new documents and rejects unsupported types'
   const bad = await upload('image.png', 'xx');
   assert.equal(bad.status, 415);
 });
+
+test('optimistic concurrency: a stale save gets 409 with the current document', async () => {
+  const alice = await login('alice@example.com');
+  const carol = await login('carol@example.com');
+  const created = (await api('/documents', { token: alice, method: 'POST', body: { title: 'Race' } })).data.document;
+  assert.equal(created.version, 1);
+  await api(`/documents/${created.id}/shares`, {
+    token: alice,
+    method: 'POST',
+    body: { email: 'carol@example.com', role: 'editor' },
+  });
+
+  // Both users start from version 1.
+  const first = await api(`/documents/${created.id}`, {
+    token: alice,
+    method: 'PATCH',
+    body: { content: '<p>Alice wins</p>', baseVersion: 1 },
+  });
+  assert.equal(first.status, 200);
+  assert.equal(first.data.document.version, 2);
+
+  const second = await api(`/documents/${created.id}`, {
+    token: carol,
+    method: 'PATCH',
+    body: { content: '<p>Carol overwrites</p>', baseVersion: 1 },
+  });
+  assert.equal(second.status, 409);
+  assert.equal(second.data.error, 'This document was changed by someone else.');
+  assert.equal(second.data.document.content, '<p>Alice wins</p>');
+  assert.equal(second.data.document.version, 2);
+
+  // The stale write was not applied.
+  const current = (await api(`/documents/${created.id}`, { token: alice })).data.document;
+  assert.equal(current.content, '<p>Alice wins</p>');
+});

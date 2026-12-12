@@ -33,6 +33,11 @@ function DocumentEditor({ doc, user }) {
   const [status, setStatus] = useState('saved'); // saved | pending | saving | error
   const [saveError, setSaveError] = useState('');
   const [shareOpen, setShareOpen] = useState(false);
+  // Server copy that superseded ours; while set, autosave is paused.
+  const [conflict, setConflict] = useState(null);
+  const conflictRef = useRef(false);
+  // Version of the server copy our edits are based on (optimistic concurrency).
+  const version = useRef(doc.version);
 
   // Pending changes are merged here and flushed by a single debounced save.
   const pending = useRef({});
@@ -42,16 +47,34 @@ function DocumentEditor({ doc, user }) {
   const flush = useCallback(() => {
     clearTimeout(timer.current);
     const changes = pending.current;
-    if (!Object.keys(changes).length) return inFlight.current;
+    if (conflictRef.current || !Object.keys(changes).length) return inFlight.current;
     pending.current = {};
     setStatus('saving');
     inFlight.current = inFlight.current
-      .then(() => api(`/documents/${doc.id}`, { method: 'PATCH', body: changes }))
       .then(() => {
+        // An earlier save in the chain may have hit a conflict.
+        if (conflictRef.current) return null;
+        // Read the version only now, after any earlier save has updated it.
+        return api(`/documents/${doc.id}`, {
+          method: 'PATCH',
+          body: { ...changes, baseVersion: version.current },
+        });
+      })
+      .then((res) => {
+        if (!res) return;
+        version.current = res.document.version;
         if (!Object.keys(pending.current).length) setStatus('saved');
         setSaveError('');
       })
       .catch((e) => {
+        if (e.status === 409 && e.data?.document) {
+          conflictRef.current = true;
+          clearTimeout(timer.current);
+          pending.current = {};
+          setConflict(e.data.document);
+          setStatus('conflict');
+          return;
+        }
         // Put the failed changes back so the next edit (or retry) re-sends them.
         pending.current = { ...changes, ...pending.current };
         setStatus('error');
@@ -62,6 +85,7 @@ function DocumentEditor({ doc, user }) {
 
   const queue = useCallback(
     (changes) => {
+      if (conflictRef.current) return;
       pending.current = { ...pending.current, ...changes };
       setStatus('pending');
       clearTimeout(timer.current);
@@ -92,6 +116,18 @@ function DocumentEditor({ doc, user }) {
     onUpdate: ({ editor }) => queue({ content: editor.getHTML() }),
   });
 
+  const loadLatest = () => {
+    if (!conflict) return;
+    version.current = conflict.version;
+    editor?.commands.setContent(conflict.content, { emitUpdate: false });
+    setTitle(conflict.title);
+    pending.current = {};
+    conflictRef.current = false;
+    setConflict(null);
+    setStatus('saved');
+    setSaveError('');
+  };
+
   const onTitleChange = (value) => {
     setTitle(value);
     if (value.trim()) queue({ title: value.trim() });
@@ -121,6 +157,15 @@ function DocumentEditor({ doc, user }) {
           <span className={`badge ${doc.access}`}>{doc.access === 'editor' ? 'Shared · can edit' : 'Shared · view only'}</span>
         )}
       </div>
+      {conflict && (
+        <div className="conflict-banner" role="alert">
+          <span>Someone else changed this document.</span>
+          <button className="btn primary small" onClick={loadLatest}>
+            Load latest version
+          </button>
+          <span className="small">(your unsaved changes will be replaced)</span>
+        </div>
+      )}
       {!readOnly && <Toolbar editor={editor} />}
       <div className="paper">
         <EditorContent editor={editor} />
@@ -141,6 +186,7 @@ function SaveStatus({ status, error, readOnly, onRetry }) {
         </button>
       </span>
     );
+  if (status === 'conflict') return <span className="error small status">Autosave paused</span>;
   const text = { saved: 'All changes saved', pending: 'Editing…', saving: 'Saving…' }[status];
   return <span className="muted small status">{text}</span>;
 }
