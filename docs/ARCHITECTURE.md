@@ -40,7 +40,7 @@ shares(document_id, user_id, role)           -- role ∈ {viewer, editor}, PK(do
 - **Last write wins, with no real-time collaboration.** Two editors working on the same document at the same time can overwrite each other's changes. Real-time editing (Yjs/CRDT plus websockets) was the biggest feature I cut. It is a different architecture and would not fit the timebox with the quality I wanted.
 - **Import creates a new document.** This was the clearest user story ("bring my existing doc in"). Attachments would need blob storage and a viewer, which add work without improving the core loop.
 - **Roles (viewer and editor)** were the one stretch item. They cost about 30 minutes and make the sharing feature much more realistic.
-- **Validation:** title length and emptiness, content size (2 MB), upload size (5 MB), file type allowlist, and role values. Importers strip `<script>`, event-handler attributes and `javascript:` URLs, and the editor's schema filters again when content loads.
+- **Validation:** title length and emptiness, content size (2 MB), upload size (5 MB), file type allowlist, and role values. All stored HTML (create, save and import) passes an allow-list sanitiser (`sanitize-html`, in `server/sanitize.js`). It keeps only the tags the editor produces, no attributes except `start` on `<ol>`, and no URLs. The editor's schema filters again when content loads.
 
 ## What I'd do next (another 2–4 hours)
 

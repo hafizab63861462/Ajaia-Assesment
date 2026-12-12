@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileToHtml, SUPPORTED_EXTENSIONS } from './importers.js';
+import { sanitizeDocHtml } from './sanitize.js';
 
 const MAX_TITLE = 200;
 const MAX_CONTENT_BYTES = 2 * 1024 * 1024; // 2 MB of HTML
@@ -97,7 +98,8 @@ export function createApp(db, { staticDir } = {}) {
   function validateContent(content) {
     if (typeof content !== 'string') throw new HttpError(400, 'Content must be an HTML string');
     if (Buffer.byteLength(content) > MAX_CONTENT_BYTES) throw new HttpError(413, 'Document is too large');
-    return content;
+    // All stored HTML goes through the allow-list, whichever route wrote it.
+    return sanitizeDocHtml(content);
   }
 
   const serializeDoc = (doc, access) => ({

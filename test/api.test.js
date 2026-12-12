@@ -154,3 +154,66 @@ test('optimistic concurrency: a stale save gets 409 with the current document', 
   const current = (await api(`/documents/${created.id}`, { token: alice })).data.document;
   assert.equal(current.content, '<p>Alice wins</p>');
 });
+
+const XSS_PAYLOADS = [
+  '<script>alert(1)</script>',
+  '<img src=x onerror=alert(1)>',
+  '<a href="javascript:alert(1)">click</a>',
+  '<svg onload=alert(1)><circle /></svg>',
+];
+const SAFE_FORMATTING =
+  '<h1>Title</h1><p><strong>bold</strong> <em>italic</em> <u>under</u></p>' +
+  '<ul><li><p>bullet</p></li></ul><ol><li><p>numbered</p></li></ol>';
+
+function assertNoXss(html) {
+  assert.doesNotMatch(html, /<script/i);
+  assert.doesNotMatch(html, /alert\(1\)/);
+  assert.doesNotMatch(html, /onerror|onload/i);
+  assert.doesNotMatch(html, /javascript:/i);
+  assert.doesNotMatch(html, /<(img|svg|a)\b/i);
+}
+
+test('sanitises dangerous HTML on create and PATCH, preserving editor formatting', async () => {
+  const alice = await login('alice@example.com');
+  const created = await api('/documents', {
+    token: alice,
+    method: 'POST',
+    body: { title: 'XSS create', content: XSS_PAYLOADS.join('') + SAFE_FORMATTING },
+  });
+  assert.equal(created.status, 201);
+  assertNoXss(created.data.document.content);
+
+  const id = created.data.document.id;
+  const patched = await api(`/documents/${id}`, {
+    token: alice,
+    method: 'PATCH',
+    body: { content: SAFE_FORMATTING + XSS_PAYLOADS.join('') },
+  });
+  assert.equal(patched.status, 200);
+
+  const stored = (await api(`/documents/${id}`, { token: alice })).data.document.content;
+  assertNoXss(stored);
+  // Text of the discarded <a> survives, the rest of the payload is gone, formatting is exact.
+  assert.equal(stored, SAFE_FORMATTING + 'click');
+});
+
+test('keeps the ol start attribute and drops all other attributes', async () => {
+  const alice = await login('alice@example.com');
+  const res = await api('/documents', {
+    token: alice,
+    method: 'POST',
+    body: { content: '<ol start="3" class="x"><li><p style="color:red">three</p></li></ol>' },
+  });
+  assert.equal(res.data.document.content, '<ol start="3"><li><p>three</p></li></ol>');
+});
+
+test('sanitises dangerous HTML in imported Markdown', async () => {
+  const alice = await login('alice@example.com');
+  const form = new FormData();
+  form.append('file', new Blob(['# Imported\n\n**bold** text\n\n' + XSS_PAYLOADS.join('\n\n')]), 'evil.md');
+  const res = await api('/import', { token: alice, method: 'POST', form });
+  assert.equal(res.status, 201);
+  assertNoXss(res.data.document.content);
+  assert.match(res.data.document.content, /<h1>Imported<\/h1>/);
+  assert.match(res.data.document.content, /<strong>bold<\/strong>/);
+});

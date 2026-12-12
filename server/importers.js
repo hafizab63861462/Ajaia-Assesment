@@ -1,20 +1,12 @@
 import mammoth from 'mammoth';
 import { marked } from 'marked';
 import { extname } from 'node:path';
+import { sanitizeDocHtml } from './sanitize.js';
 
 export const SUPPORTED_EXTENSIONS = ['.txt', '.md', '.docx'];
 
 const escapeHtml = (s) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-/** Strip anything executable. The editor's schema drops unknown nodes on load as well. */
-function stripDangerous(html) {
-  return html
-    .replace(/<(script|style|iframe|object|embed)[\s\S]*?<\/\1>/gi, '')
-    .replace(/\son\w+="[^"]*"/gi, '')
-    .replace(/\son\w+='[^']*'/gi, '')
-    .replace(/javascript:/gi, '');
-}
 
 /**
  * Convert an uploaded file into editor HTML.
@@ -29,14 +21,14 @@ export async function fileToHtml(originalName, buffer) {
       .split(/\r?\n\s*\r?\n/)
       .map((p) => `<p>${escapeHtml(p).replace(/\r?\n/g, '<br>')}</p>`)
       .join('');
-    return { title, html };
+    return { title, html: sanitizeDocHtml(html) };
   }
   if (ext === '.md') {
-    return { title, html: stripDangerous(await marked.parse(buffer.toString('utf8'))) };
+    return { title, html: sanitizeDocHtml(await marked.parse(buffer.toString('utf8'))) };
   }
   if (ext === '.docx') {
     const { value } = await mammoth.convertToHtml({ buffer });
-    return { title, html: stripDangerous(value) };
+    return { title, html: sanitizeDocHtml(value) };
   }
   const err = new Error(`Unsupported file type "${ext || 'none'}". Supported: ${SUPPORTED_EXTENSIONS.join(', ')}`);
   err.status = 415;
