@@ -1,0 +1,221 @@
+import express from 'express';
+import multer from 'multer';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileToHtml, SUPPORTED_EXTENSIONS } from './importers.js';
+
+const MAX_TITLE = 200;
+const MAX_CONTENT_BYTES = 2 * 1024 * 1024; // 2 MB of HTML
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB file
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function createApp(db, { staticDir } = {}) {
+  const app = express();
+  app.use(express.json({ limit: '3mb' }));
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES } });
+
+  const q = {
+    userByEmail: db.prepare('SELECT id, email, name FROM users WHERE email = ?'),
+    userBySession: db.prepare(
+      'SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?'
+    ),
+    createSession: db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)'),
+    deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
+    users: db.prepare('SELECT id, email, name FROM users ORDER BY name'),
+    doc: db.prepare('SELECT * FROM documents WHERE id = ?'),
+    share: db.prepare('SELECT role FROM shares WHERE document_id = ? AND user_id = ?'),
+    owned: db.prepare(
+      `SELECT d.id, d.title, d.updated_at, d.owner_id, u.name AS owner_name,
+              (SELECT COUNT(*) FROM shares s WHERE s.document_id = d.id) AS share_count
+       FROM documents d JOIN users u ON u.id = d.owner_id
+       WHERE d.owner_id = ? ORDER BY d.updated_at DESC`
+    ),
+    sharedWithMe: db.prepare(
+      `SELECT d.id, d.title, d.updated_at, d.owner_id, u.name AS owner_name, s.role
+       FROM shares s JOIN documents d ON d.id = s.document_id JOIN users u ON u.id = d.owner_id
+       WHERE s.user_id = ? ORDER BY d.updated_at DESC`
+    ),
+    insertDoc: db.prepare('INSERT INTO documents (id, owner_id, title, content) VALUES (?, ?, ?, ?)'),
+    updateDoc: db.prepare(
+      "UPDATE documents SET title = ?, content = ?, updated_at = datetime('now') WHERE id = ?"
+    ),
+    deleteDoc: db.prepare('DELETE FROM documents WHERE id = ?'),
+    sharesFor: db.prepare(
+      `SELECT u.id, u.email, u.name, s.role FROM shares s JOIN users u ON u.id = s.user_id
+       WHERE s.document_id = ? ORDER BY u.name`
+    ),
+    upsertShare: db.prepare(
+      `INSERT INTO shares (document_id, user_id, role) VALUES (?, ?, ?)
+       ON CONFLICT (document_id, user_id) DO UPDATE SET role = excluded.role`
+    ),
+    deleteShare: db.prepare('DELETE FROM shares WHERE document_id = ? AND user_id = ?'),
+  };
+
+  const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+  function requireAuth(req, _res, next) {
+    const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const user = token && q.userBySession.get(token);
+    if (!user) return next(new HttpError(401, 'Not signed in'));
+    req.user = user;
+    req.token = token;
+    next();
+  }
+
+  /** Load a document and resolve the caller's access level: 'owner' | 'editor' | 'viewer'. */
+  function loadDoc(req, need) {
+    const doc = q.doc.get(req.params.id);
+    if (!doc) throw new HttpError(404, 'Document not found');
+    let access = null;
+    if (doc.owner_id === req.user.id) access = 'owner';
+    else access = q.share.get(doc.id, req.user.id)?.role ?? null;
+    // Don't leak existence of documents the caller can't see.
+    if (!access) throw new HttpError(404, 'Document not found');
+    const rank = { viewer: 1, editor: 2, owner: 3 };
+    if (rank[access] < rank[need]) throw new HttpError(403, `This action requires ${need} access`);
+    return { doc, access };
+  }
+
+  function validateTitle(title) {
+    if (typeof title !== 'string') throw new HttpError(400, 'Title must be a string');
+    const t = title.trim();
+    if (!t) throw new HttpError(400, 'Title cannot be empty');
+    if (t.length > MAX_TITLE) throw new HttpError(400, `Title must be at most ${MAX_TITLE} characters`);
+    return t;
+  }
+
+  function validateContent(content) {
+    if (typeof content !== 'string') throw new HttpError(400, 'Content must be an HTML string');
+    if (Buffer.byteLength(content) > MAX_CONTENT_BYTES) throw new HttpError(413, 'Document is too large');
+    return content;
+  }
+
+  const serializeDoc = (doc, access) => ({
+    id: doc.id,
+    title: doc.title,
+    content: doc.content,
+    ownerId: doc.owner_id,
+    createdAt: doc.created_at,
+    updatedAt: doc.updated_at,
+    access,
+  });
+
+  // ---- auth (mocked: seeded users, sign in by email, no password) ----
+  app.post('/api/login', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const user = q.userByEmail.get(email);
+    if (!user) throw new HttpError(401, 'Unknown user. Use one of the seeded accounts.');
+    const token = randomBytes(24).toString('hex');
+    q.createSession.run(token, user.id);
+    res.json({ token, user });
+  });
+
+  app.post('/api/logout', requireAuth, (req, res) => {
+    q.deleteSession.run(req.token);
+    res.status(204).end();
+  });
+
+  app.get('/api/me', requireAuth, (req, res) => res.json({ user: req.user }));
+  app.get('/api/users', requireAuth, (_req, res) => res.json({ users: q.users.all() }));
+
+  // ---- documents ----
+  app.get('/api/documents', requireAuth, (req, res) => {
+    res.json({ owned: q.owned.all(req.user.id), shared: q.sharedWithMe.all(req.user.id) });
+  });
+
+  app.post('/api/documents', requireAuth, (req, res) => {
+    const title = validateTitle(req.body?.title ?? 'Untitled document');
+    const content = validateContent(req.body?.content ?? '');
+    const id = randomUUID();
+    q.insertDoc.run(id, req.user.id, title, content);
+    res.status(201).json({ document: serializeDoc(q.doc.get(id), 'owner') });
+  });
+
+  app.get('/api/documents/:id', requireAuth, (req, res) => {
+    const { doc, access } = loadDoc(req, 'viewer');
+    res.json({ document: serializeDoc(doc, access) });
+  });
+
+  app.patch('/api/documents/:id', requireAuth, (req, res) => {
+    const { doc, access } = loadDoc(req, 'editor');
+    const title = req.body?.title !== undefined ? validateTitle(req.body.title) : doc.title;
+    const content = req.body?.content !== undefined ? validateContent(req.body.content) : doc.content;
+    q.updateDoc.run(title, content, doc.id);
+    res.json({ document: serializeDoc(q.doc.get(doc.id), access) });
+  });
+
+  app.delete('/api/documents/:id', requireAuth, (req, res) => {
+    const { doc } = loadDoc(req, 'owner');
+    q.deleteDoc.run(doc.id);
+    res.status(204).end();
+  });
+
+  // ---- sharing (owner only) ----
+  app.get('/api/documents/:id/shares', requireAuth, (req, res) => {
+    const { doc } = loadDoc(req, 'viewer');
+    res.json({ shares: q.sharesFor.all(doc.id) });
+  });
+
+  app.post('/api/documents/:id/shares', requireAuth, (req, res) => {
+    const { doc } = loadDoc(req, 'owner');
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const role = req.body?.role ?? 'editor';
+    if (!['viewer', 'editor'].includes(role)) throw new HttpError(400, 'Role must be "viewer" or "editor"');
+    const target = q.userByEmail.get(email);
+    if (!target) throw new HttpError(404, `No user with email "${email}"`);
+    if (target.id === doc.owner_id) throw new HttpError(400, 'The owner already has access');
+    q.upsertShare.run(doc.id, target.id, role);
+    res.status(201).json({ shares: q.sharesFor.all(doc.id) });
+  });
+
+  app.delete('/api/documents/:id/shares/:userId', requireAuth, (req, res) => {
+    const { doc } = loadDoc(req, 'owner');
+    q.deleteShare.run(doc.id, req.params.userId);
+    res.json({ shares: q.sharesFor.all(doc.id) });
+  });
+
+  // ---- file import: .txt / .md / .docx -> new document ----
+  app.post(
+    '/api/import',
+    requireAuth,
+    upload.single('file'),
+    wrap(async (req, res) => {
+      if (!req.file) throw new HttpError(400, `Attach a file (${SUPPORTED_EXTENSIONS.join(', ')})`);
+      const { title, html } = await fileToHtml(req.file.originalname, req.file.buffer);
+      const id = randomUUID();
+      q.insertDoc.run(id, req.user.id, validateTitle(title.slice(0, MAX_TITLE)), validateContent(html));
+      res.status(201).json({ document: serializeDoc(q.doc.get(id), 'owner') });
+    })
+  );
+
+  app.get('/api/health', (_req, res) => res.json({ ok: true }));
+  app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
+
+  // ---- static client ----
+  if (staticDir && existsSync(staticDir)) {
+    app.use(express.static(staticDir));
+    app.get(/^(?!\/api).*/, (_req, res) => res.sendFile(join(staticDir, 'index.html')));
+  }
+
+  // ---- errors ----
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, _req, res, _next) => {
+    if (err instanceof multer.MulterError) {
+      const msg = err.code === 'LIMIT_FILE_SIZE' ? 'File is larger than 5 MB' : err.message;
+      return res.status(400).json({ error: msg });
+    }
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Request is too large' });
+    const status = err.status || 500;
+    if (status >= 500) console.error(err);
+    res.status(status).json({ error: status >= 500 ? 'Something went wrong' : err.message });
+  });
+
+  return app;
+}
