@@ -44,14 +44,15 @@ export default function ShareDialog({ docId, user, onClose }) {
 
   const revoke = async (s) => {
     try {
-      const d = await api(`/documents/${docId}/shares/${s.id}`, { method: 'DELETE' });
+      const d = await api(`/documents/${docId}/shares/${encodeURIComponent(s.userId)}`, { method: 'DELETE' });
       setShares(d.shares);
     } catch (err) {
       setError(err.message);
     }
   };
 
-  const candidates = users.filter((u) => u.id !== user.id && !shares.some((s) => s.id === u.id));
+  // The server already excludes the current user from /api/users.
+  const candidates = users.filter((u) => !shares.some((s) => s.email === u.email));
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -68,7 +69,7 @@ export default function ShareDialog({ docId, user, onClose }) {
           />
           <datalist id="share-users">
             {candidates.map((u) => (
-              <option key={u.id} value={u.email}>
+              <option key={u.email} value={u.email}>
                 {u.name}
               </option>
             ))}
@@ -94,7 +95,7 @@ export default function ShareDialog({ docId, user, onClose }) {
             <span className="muted small">Owner</span>
           </li>
           {shares.map((s) => (
-            <li key={s.id}>
+            <li key={s.userId}>
               <span className="avatar">{s.name[0]}</span>
               <span className="grow">
                 {s.name}

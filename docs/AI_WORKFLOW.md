@@ -31,5 +31,5 @@ AI output was treated as a draft until it was checked against the running system
 - Removing someone's access takes effect immediately.
 
 **Automated checks:**
-- `npm test` runs 15 API integration tests.
+- `npm test` runs 19 API integration tests.
 - After adding the CSP, the production build was driven in headless Chrome. The editor rendered, edits autosaved, the share dialog opened, and Chrome reported no console or CSP errors.

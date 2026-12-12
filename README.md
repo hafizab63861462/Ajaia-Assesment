@@ -52,7 +52,7 @@ Sample files for trying the import are in [samples/](samples/).
 npm test
 ```
 
-There are 15 API integration tests (`node:test` with an in-memory SQLite database). They cover authentication, the create/rename/edit/reopen round-trip with formatting preserved, validation, the sharing role matrix including revoking access, stale-save conflicts (409), XSS sanitising, import edge cases (Unicode file names, corrupt .docx, oversized files), security headers and rate limiting.
+There are 19 API integration tests (`node:test` with an in-memory SQLite database). They cover authentication, the create/rename/edit/reopen round-trip with formatting preserved, validation, the sharing role matrix including revoking access, stale-save conflicts (409), XSS sanitising, import edge cases (Unicode file names, corrupt .docx, oversized files), security headers, per-client rate limiting, response shapes and session expiry.
 
 ## Deployment
 
@@ -61,7 +61,7 @@ The app is a single Node process with no paid services. It's deployed on Render'
 ## Known limitations
 
 - **Data is temporary on the live demo.** Render's free-tier disk is ephemeral, so data resets on restart, on redeploy, or after about 15 minutes idle. The first request after idling takes about 50 seconds. For durable storage, attach a persistent disk and point `DB_PATH` at it, or move to Postgres.
-- **Auth is mocked.** There are no passwords, and sessions don't expire.
+- **Auth is mocked.** There are no passwords. Sessions expire after 7 days.
 - **Concurrent edits are detected but not merged.** A conflicting save gets a 409 and a "Load latest version" option. There is no real-time co-editing.
 - **No pagination** on document lists.
 

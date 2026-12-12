@@ -22,7 +22,7 @@ To test sharing from both sides, use two browsers or a private window.
 | AI workflow note | [docs/AI_WORKFLOW.md](docs/AI_WORKFLOW.md) |
 | QA and security audit findings | [AUDIT_SUMMARY.md](AUDIT_SUMMARY.md) |
 | Walkthrough video URL | [VIDEO_URL.txt](VIDEO_URL.txt) |
-| Automated tests (15) | [test/api.test.js](test/api.test.js), run with `npm test` |
+| Automated tests (19) | [test/api.test.js](test/api.test.js), run with `npm test` |
 | Sample import files | [samples/](samples/) |
 | Deployment config | [render.yaml](render.yaml) |
 
@@ -37,7 +37,7 @@ To test sharing from both sides, use two browsers or a private window.
 ## What's incomplete
 
 - No real-time co-editing. Conflicting edits are detected but not merged.
-- Auth is mocked: there are no passwords and sessions don't expire.
+- Auth is mocked: there are no passwords (sessions do expire after 7 days).
 - Data on the live demo is temporary (Render free tier).
 - No pagination, comments, version history or export.
 - No browser-level (end-to-end) automated tests. The tests cover the API.

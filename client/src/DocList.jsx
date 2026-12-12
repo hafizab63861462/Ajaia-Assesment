@@ -86,7 +86,7 @@ export default function DocList() {
             render={(d) => (
               <>
                 <span className="badge owner">Owner</span>
-                {d.share_count > 0 && <span className="badge">Shared with {d.share_count}</span>}
+                {d.shareCount > 0 && <span className="badge">Shared with {d.shareCount}</span>}
                 <button className="btn ghost small danger" onClick={() => remove(d)}>
                   Delete
                 </button>
@@ -99,8 +99,8 @@ export default function DocList() {
             docs={docs.shared}
             render={(d) => (
               <>
-                <span className="muted small">from {d.owner_name}</span>
-                <span className={`badge ${d.role}`}>{d.role === 'editor' ? 'Can edit' : 'View only'}</span>
+                <span className="muted small">from {d.ownerName}</span>
+                <span className={`badge ${d.access}`}>{d.access === 'editor' ? 'Can edit' : 'View only'}</span>
               </>
             )}
           />
@@ -124,7 +124,7 @@ function Section({ title, docs, empty, render }) {
                 <span className="doc-icon">▤</span>
                 <span className="doc-title">{d.title}</span>
               </a>
-              <span className="muted small">Edited {formatDate(d.updated_at)}</span>
+              <span className="muted small">Edited {formatDate(d.updatedAt)}</span>
               <span className="doc-meta">{render(d)}</span>
             </li>
           ))}

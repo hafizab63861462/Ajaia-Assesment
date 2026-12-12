@@ -5,9 +5,11 @@ import { createApp } from '../server/app.js';
 
 let server;
 let base;
+let db;
 
 before(async () => {
-  const app = createApp(openDb(':memory:'));
+  db = openDb(':memory:');
+  const app = createApp(db);
   await new Promise((resolve) => {
     server = app.listen(0, resolve);
   });
@@ -89,12 +91,14 @@ test('sharing: owner grants access, roles are enforced, lists distinguish owned 
   assert.equal((await api(`/documents/${id}`, { token: carol, method: 'DELETE' })).status, 403);
 
   const bobList = (await api('/documents', { token: bob })).data;
-  assert.ok(bobList.shared.some((d) => d.id === id && d.owner_name === 'Alice Owner'));
+  assert.ok(bobList.shared.some((d) => d.id === id && d.ownerName === 'Alice Owner' && d.access === 'viewer'));
   assert.ok(!bobList.owned.some((d) => d.id === id));
 
-  // Revoke.
-  const bobId = (await api('/me', { token: bob })).data.user.id;
-  await api(`/documents/${id}/shares/${bobId}`, { token: alice, method: 'DELETE' });
+  // Revoke, using the userId from the owner-only share list.
+  const bobShare = (await api(`/documents/${id}/shares`, { token: alice })).data.shares.find(
+    (s) => s.email === 'bob@example.com'
+  );
+  await api(`/documents/${id}/shares/${bobShare.userId}`, { token: alice, method: 'DELETE' });
   assert.equal((await api(`/documents/${id}`, { token: bob })).status, 404);
 });
 
@@ -273,24 +277,102 @@ test('sends security headers and no X-Powered-By', async () => {
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
 });
 
-test('rate limits /api/login when enabled (20 per minute)', async () => {
+async function withLimitedServer(fn) {
   const limited = createApp(openDb(':memory:'), { rateLimits: true });
   const srv = await new Promise((resolve) => {
     const s = limited.listen(0, () => resolve(s));
   });
   try {
-    const url = `http://127.0.0.1:${srv.address().port}/api/login`;
-    const attempt = () =>
-      fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: 'alice@example.com' }),
-      });
-    for (let i = 0; i < 20; i++) assert.equal((await attempt()).status, 200);
-    const blocked = await attempt();
-    assert.equal(blocked.status, 429);
-    assert.match((await blocked.json()).error, /Too many requests/);
+    await fn(`http://127.0.0.1:${srv.address().port}/api`);
   } finally {
     srv.close();
   }
+}
+
+test('rate limits per client IP from cf-connecting-ip (limits enabled for this test only)', async () => {
+  await withLimitedServer(async (url) => {
+    const failedLogin = (ip) =>
+      fetch(`${url}/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip },
+        body: JSON.stringify({ email: 'attacker@example.com' }),
+      });
+    for (let i = 0; i < 20; i++) assert.equal((await failedLogin('203.0.113.10')).status, 401);
+    const blocked = await failedLogin('203.0.113.10');
+    assert.equal(blocked.status, 429);
+    assert.match((await blocked.json()).error, /Too many requests/);
+    // Another client (different cf-connecting-ip) arriving through the same proxy IP is not blocked.
+    assert.equal((await failedLogin('198.51.100.20')).status, 401);
+  });
+});
+
+test('falls back to req.ip when cf-connecting-ip is missing or not an IP', async () => {
+  await withLimitedServer(async (url) => {
+    const login = (headers = {}) =>
+      fetch(`${url}/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ email: 'alice@example.com' }),
+      });
+    for (let i = 0; i < 10; i++) assert.equal((await login()).status, 200);
+    for (let i = 0; i < 10; i++) assert.equal((await login({ 'cf-connecting-ip': 'not-an-ip' })).status, 200);
+    assert.equal((await login()).status, 429);
+  });
+});
+
+test('API responses are camelCase and expose no internal ids', async () => {
+  const alice = await login('alice@example.com');
+  const bob = await login('bob@example.com');
+  const { id } = (await api('/documents', { token: alice, method: 'POST', body: { title: 'Shape' } })).data.document;
+  await api(`/documents/${id}/shares`, { token: alice, method: 'POST', body: { email: 'bob@example.com', role: 'editor' } });
+
+  const noSnake = (obj) => Object.keys(obj).every((k) => !k.includes('_'));
+  const doc = (await api(`/documents/${id}`, { token: bob })).data.document;
+  assert.deepEqual(Object.keys(doc).sort(), ['access', 'content', 'createdAt', 'id', 'ownerName', 'title', 'updatedAt', 'version']);
+  assert.equal(doc.ownerName, 'Alice Owner');
+
+  const aliceList = (await api('/documents', { token: alice })).data;
+  const owned = aliceList.owned.find((d) => d.id === id);
+  assert.deepEqual(owned, { id, title: 'Shape', updatedAt: owned.updatedAt, version: 1, shareCount: 1, access: 'owner' });
+  const shared = (await api('/documents', { token: bob })).data.shared.find((d) => d.id === id);
+  assert.deepEqual(shared, { id, title: 'Shape', updatedAt: shared.updatedAt, version: 1, ownerName: 'Alice Owner', access: 'editor' });
+  assert.ok([...aliceList.owned, ...aliceList.shared].every(noSnake));
+
+  const users = (await api('/users', { token: alice })).data.users;
+  assert.deepEqual(users, [
+    { email: 'bob@example.com', name: 'Bob Reviewer' },
+    { email: 'carol@example.com', name: 'Carol Editor' },
+  ]);
+  assert.deepEqual((await api('/me', { token: alice })).data.user, { email: 'alice@example.com', name: 'Alice Owner' });
+
+  const shares = (await api(`/documents/${id}/shares`, { token: alice })).data.shares;
+  assert.deepEqual(shares, [{ userId: 'u_bob', email: 'bob@example.com', name: 'Bob Reviewer', role: 'editor' }]);
+});
+
+test('malformed JSON returns 400 "Invalid JSON body"', async () => {
+  const alice = await login('alice@example.com');
+  const res = await fetch(`${base}/documents`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${alice}`, 'content-type': 'application/json' },
+    body: '{"title":',
+  });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: 'Invalid JSON body' });
+});
+
+test('sessions expire after 7 days and expired rows are purged on login', async () => {
+  const token = await login('carol@example.com');
+  assert.equal((await api('/me', { token })).status, 200);
+
+  db.prepare("UPDATE sessions SET created_at = datetime('now', '-8 days') WHERE token = ?").run(token);
+  const expired = await api('/me', { token });
+  assert.equal(expired.status, 401);
+
+  // A session just inside the window still works.
+  const fresh = await login('carol@example.com');
+  db.prepare("UPDATE sessions SET created_at = datetime('now', '-6 days') WHERE token = ?").run(fresh);
+  assert.equal((await api('/me', { token: fresh })).status, 200);
+
+  // The expired row was deleted by the login above.
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE token = ?').get(token).n, 0);
 });

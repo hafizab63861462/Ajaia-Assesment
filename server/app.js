@@ -1,8 +1,9 @@
 import express from 'express';
 import multer from 'multer';
 import helmet from 'helmet';
-import { rateLimit } from 'express-rate-limit';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileToHtml, SUPPORTED_EXTENSIONS } from './importers.js';
@@ -11,6 +12,7 @@ import { sanitizeDocHtml } from './sanitize.js';
 const MAX_TITLE = 200;
 const MAX_CONTENT_BYTES = 2 * 1024 * 1024; // 2 MB of HTML
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB file
+const SESSION_TTL = '-7 days'; // SQLite datetime modifier
 
 class HttpError extends Error {
   constructor(status, message, extra) {
@@ -55,8 +57,16 @@ export function createApp(db, { staticDir, rateLimits = process.env.NODE_ENV !==
     defParamCharset: 'utf8',
   });
 
+  // Behind Render + Cloudflare, req.ip rotates between proxy IPs. Cloudflare sets (and overwrites)
+  // cf-connecting-ip with the real client IP, so key on that when present. Note: a client that can
+  // reach the server without passing through Cloudflare could set this header itself.
+  const clientKey = (req) => {
+    const cf = req.get('cf-connecting-ip')?.trim();
+    return ipKeyGenerator(cf && isIP(cf) ? cf : req.ip);
+  };
   const limiter = (limit) =>
     rateLimit({
+      keyGenerator: clientKey,
       windowMs: 60 * 1000,
       limit,
       standardHeaders: 'draft-7',
@@ -70,21 +80,24 @@ export function createApp(db, { staticDir, rateLimits = process.env.NODE_ENV !==
   const q = {
     userByEmail: db.prepare('SELECT id, email, name FROM users WHERE email = ?'),
     userBySession: db.prepare(
-      'SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?'
+      `SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token = ? AND s.created_at > datetime('now', '${SESSION_TTL}')`
     ),
+    purgeExpiredSessions: db.prepare(`DELETE FROM sessions WHERE created_at <= datetime('now', '${SESSION_TTL}')`),
     createSession: db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)'),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
-    users: db.prepare('SELECT id, email, name FROM users ORDER BY name'),
-    doc: db.prepare('SELECT * FROM documents WHERE id = ?'),
+    otherUsers: db.prepare('SELECT email, name FROM users WHERE id != ? ORDER BY name'),
+    doc: db.prepare(
+      'SELECT d.*, u.name AS owner_name FROM documents d JOIN users u ON u.id = d.owner_id WHERE d.id = ?'
+    ),
     share: db.prepare('SELECT role FROM shares WHERE document_id = ? AND user_id = ?'),
     owned: db.prepare(
-      `SELECT d.id, d.title, d.updated_at, d.owner_id, u.name AS owner_name,
+      `SELECT d.id, d.title, d.updated_at, d.version,
               (SELECT COUNT(*) FROM shares s WHERE s.document_id = d.id) AS share_count
-       FROM documents d JOIN users u ON u.id = d.owner_id
-       WHERE d.owner_id = ? ORDER BY d.updated_at DESC`
+       FROM documents d WHERE d.owner_id = ? ORDER BY d.updated_at DESC`
     ),
     sharedWithMe: db.prepare(
-      `SELECT d.id, d.title, d.updated_at, d.owner_id, u.name AS owner_name, s.role
+      `SELECT d.id, d.title, d.updated_at, d.version, u.name AS owner_name, s.role
        FROM shares s JOIN documents d ON d.id = s.document_id JOIN users u ON u.id = d.owner_id
        WHERE s.user_id = ? ORDER BY d.updated_at DESC`
     ),
@@ -94,7 +107,7 @@ export function createApp(db, { staticDir, rateLimits = process.env.NODE_ENV !==
     ),
     deleteDoc: db.prepare('DELETE FROM documents WHERE id = ?'),
     sharesFor: db.prepare(
-      `SELECT u.id, u.email, u.name, s.role FROM shares s JOIN users u ON u.id = s.user_id
+      `SELECT u.id AS user_id, u.email, u.name, s.role FROM shares s JOIN users u ON u.id = s.user_id
        WHERE s.document_id = ? ORDER BY u.name`
     ),
     upsertShare: db.prepare(
@@ -144,25 +157,46 @@ export function createApp(db, { staticDir, rateLimits = process.env.NODE_ENV !==
     return sanitizeDocHtml(content);
   }
 
+  // ---- response serializers: camelCase, no internal ids beyond what the client needs ----
   const serializeDoc = (doc, access) => ({
     id: doc.id,
     title: doc.title,
     content: doc.content,
     version: doc.version,
-    ownerId: doc.owner_id,
     createdAt: doc.created_at,
     updatedAt: doc.updated_at,
     access,
+    ownerName: doc.owner_name,
   });
+  const serializeOwned = (row) => ({
+    id: row.id,
+    title: row.title,
+    updatedAt: row.updated_at,
+    version: row.version,
+    shareCount: row.share_count,
+    access: 'owner',
+  });
+  const serializeShared = (row) => ({
+    id: row.id,
+    title: row.title,
+    updatedAt: row.updated_at,
+    version: row.version,
+    ownerName: row.owner_name,
+    access: row.role,
+  });
+  const serializeShare = (row) => ({ userId: row.user_id, email: row.email, name: row.name, role: row.role });
+  const serializeUser = (u) => ({ email: u.email, name: u.name });
+  const sharesOf = (docId) => q.sharesFor.all(docId).map(serializeShare);
 
   // ---- auth (mocked: seeded users, sign in by email, no password) ----
   app.post('/api/login', loginLimiter, (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const user = q.userByEmail.get(email);
     if (!user) throw new HttpError(401, 'Unknown user. Use one of the seeded accounts.');
+    q.purgeExpiredSessions.run();
     const token = randomBytes(24).toString('hex');
     q.createSession.run(token, user.id);
-    res.json({ token, user });
+    res.json({ token, user: serializeUser(user) });
   });
 
   app.post('/api/logout', requireAuth, (req, res) => {
@@ -170,12 +204,15 @@ export function createApp(db, { staticDir, rateLimits = process.env.NODE_ENV !==
     res.status(204).end();
   });
 
-  app.get('/api/me', requireAuth, (req, res) => res.json({ user: req.user }));
-  app.get('/api/users', requireAuth, (_req, res) => res.json({ users: q.users.all() }));
+  app.get('/api/me', requireAuth, (req, res) => res.json({ user: serializeUser(req.user) }));
+  app.get('/api/users', requireAuth, (req, res) => res.json({ users: q.otherUsers.all(req.user.id).map(serializeUser) }));
 
   // ---- documents ----
   app.get('/api/documents', requireAuth, (req, res) => {
-    res.json({ owned: q.owned.all(req.user.id), shared: q.sharedWithMe.all(req.user.id) });
+    res.json({
+      owned: q.owned.all(req.user.id).map(serializeOwned),
+      shared: q.sharedWithMe.all(req.user.id).map(serializeShared),
+    });
   });
 
   app.post('/api/documents', requireAuth, (req, res) => {
@@ -219,7 +256,7 @@ export function createApp(db, { staticDir, rateLimits = process.env.NODE_ENV !==
   // ---- sharing (owner only) ----
   app.get('/api/documents/:id/shares', requireAuth, (req, res) => {
     const { doc } = loadDoc(req, 'owner');
-    res.json({ shares: q.sharesFor.all(doc.id) });
+    res.json({ shares: sharesOf(doc.id) });
   });
 
   app.post('/api/documents/:id/shares', requireAuth, (req, res) => {
@@ -231,13 +268,13 @@ export function createApp(db, { staticDir, rateLimits = process.env.NODE_ENV !==
     if (!target) throw new HttpError(404, `No user with email "${email}"`);
     if (target.id === doc.owner_id) throw new HttpError(400, 'The owner already has access');
     q.upsertShare.run(doc.id, target.id, role);
-    res.status(201).json({ shares: q.sharesFor.all(doc.id) });
+    res.status(201).json({ shares: sharesOf(doc.id) });
   });
 
   app.delete('/api/documents/:id/shares/:userId', requireAuth, (req, res) => {
     const { doc } = loadDoc(req, 'owner');
     q.deleteShare.run(doc.id, req.params.userId);
-    res.json({ shares: q.sharesFor.all(doc.id) });
+    res.json({ shares: sharesOf(doc.id) });
   });
 
   // ---- file import: .txt / .md / .docx -> new document ----
@@ -271,6 +308,7 @@ export function createApp(db, { staticDir, rateLimits = process.env.NODE_ENV !==
       if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'File is larger than 5 MB' });
       return res.status(400).json({ error: err.message });
     }
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON body' });
     if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Request is too large' });
     const status = err.status || 500;
     if (status >= 500) console.error(err);

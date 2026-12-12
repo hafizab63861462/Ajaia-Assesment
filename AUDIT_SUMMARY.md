@@ -9,8 +9,10 @@ These findings come from an audit of the deployed app. Each fix has a regression
 | F3 | Unicode file names were garbled on import (decoded as latin1) | **Fixed.** Multer decodes file names as UTF-8 |
 | F4 | A corrupt .docx returned 500 | **Fixed.** Returns 400 "Could not read this .docx file." |
 | F5 | An oversized upload returned 400 | **Fixed.** Returns 413 |
-| F6 | No rate limiting on sign-in or import | **Fixed.** 20 sign-ins and 30 imports per minute per IP, with `trust proxy` set for Render |
+| F6 | No rate limiting on sign-in or import. After the first fix, limits still didn't work live: behind Render and Cloudflare, `req.ip` rotated between proxy IPs | **Fixed.** 20 sign-ins and 30 imports per minute per client. The key is the `cf-connecting-ip` header, falling back to `req.ip` |
 | F7 | Missing security headers; `X-Powered-By` was exposed | **Fixed.** Helmet with a strict CSP and `frame-ancestors 'none'`; `X-Powered-By` disabled |
 | F8 | Editors and viewers could list who a document was shared with | **Fixed.** Share list is owner-only (403 for editors and viewers) |
 | F9 | Data on the live demo is temporary (Render free-tier ephemeral disk) | **Documented** in the README's known limitations |
-| F10 | Auth is mocked: no passwords, sessions don't expire | **Documented** in the README's known limitations |
+| F10 | Auth is mocked: no passwords | **Documented** in the README's known limitations. Session expiry is now fixed separately (F12) |
+| F11 | API responses exposed internal fields (`owner_id`, user ids, snake_case keys) | **Fixed.** API responses are minimised: no internal ids, consistent camelCase. The share list keeps `userId`, which revoking needs |
+| F12 | Sessions never expired | **Fixed.** 7-day session expiry: expired tokens get 401 and are deleted on the next sign-in |

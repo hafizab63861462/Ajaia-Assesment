@@ -154,7 +154,9 @@ function DocumentEditor({ doc, user }) {
             Share
           </button>
         ) : (
-          <span className={`badge ${doc.access}`}>{doc.access === 'editor' ? 'Shared · can edit' : 'Shared · view only'}</span>
+          <span className={`badge ${doc.access}`}>
+            Shared by {doc.ownerName} · {doc.access === 'editor' ? 'can edit' : 'view only'}
+          </span>
         )}
       </div>
       {conflict && (
