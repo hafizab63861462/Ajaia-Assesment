@@ -170,7 +170,7 @@ function DocumentEditor({ doc, user }) {
       <div className="paper">
         <EditorContent editor={editor} />
       </div>
-      {shareOpen && <ShareDialog docId={doc.id} user={user} onClose={() => setShareOpen(false)} />}
+      {shareOpen && doc.access === 'owner' && <ShareDialog docId={doc.id} user={user} onClose={() => setShareOpen(false)} />}
     </main>
   );
 }

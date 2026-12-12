@@ -41,6 +41,7 @@ shares(document_id, user_id, role)           -- role ∈ {viewer, editor}, PK(do
 - **Import creates a new document.** This was the clearest user story ("bring my existing doc in"). Attachments would need blob storage and a viewer, which add work without improving the core loop.
 - **Roles (viewer and editor)** were the one stretch item. They cost about 30 minutes and make the sharing feature much more realistic.
 - **Validation:** title length and emptiness, content size (2 MB), upload size (5 MB), file type allowlist, and role values. All stored HTML (create, save and import) passes an allow-list sanitiser (`sanitize-html`, in `server/sanitize.js`). It keeps only the tags the editor produces, no attributes except `start` on `<ol>`, and no URLs. The editor's schema filters again when content loads.
+- **Hardening:** a strict Content Security Policy and other security headers (helmet; everything loads from the app's own origin, inline styles are allowed for the editor, framing is blocked). Rate limits allow 20 sign-ins and 30 imports per minute per IP, with `trust proxy` set for Render. Unicode file names are decoded correctly. A corrupted .docx returns 400 and an oversized upload returns 413. Only the owner can see who a document is shared with.
 
 ## What I'd do next (another 2–4 hours)
 

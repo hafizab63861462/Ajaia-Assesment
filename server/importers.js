@@ -27,7 +27,14 @@ export async function fileToHtml(originalName, buffer) {
     return { title, html: sanitizeDocHtml(await marked.parse(buffer.toString('utf8'))) };
   }
   if (ext === '.docx') {
-    const { value } = await mammoth.convertToHtml({ buffer });
+    let value;
+    try {
+      ({ value } = await mammoth.convertToHtml({ buffer }));
+    } catch {
+      const err = new Error('Could not read this .docx file.');
+      err.status = 400;
+      throw err;
+    }
     return { title, html: sanitizeDocHtml(value) };
   }
   const err = new Error(`Unsupported file type "${ext || 'none'}". Supported: ${SUPPORTED_EXTENSIONS.join(', ')}`);

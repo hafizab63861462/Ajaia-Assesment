@@ -1,5 +1,7 @@
 import express from 'express';
 import multer from 'multer';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,12 +20,52 @@ class HttpError extends Error {
   }
 }
 
-export function createApp(db, { staticDir } = {}) {
+export function createApp(db, { staticDir, rateLimits = process.env.NODE_ENV !== 'test' } = {}) {
   const app = express();
   // Keep `db` reachable: node:sqlite finalizes prepared statements when DatabaseSync is garbage-collected.
   app.locals.db = db;
+  // Render (and most PaaS) put one proxy in front of us; use its X-Forwarded-For for client IPs.
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          // TipTap/ProseMirror and React set inline style attributes.
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:'],
+          fontSrc: ["'self'"],
+          connectSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          formAction: ["'self'"],
+          frameAncestors: ["'none'"],
+        },
+      },
+    })
+  );
   app.use(express.json({ limit: '3mb' }));
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES } });
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_UPLOAD_BYTES },
+    // busboy decodes filenames as latin1 by default, which garbles non-ASCII names.
+    defParamCharset: 'utf8',
+  });
+
+  const limiter = (limit) =>
+    rateLimit({
+      windowMs: 60 * 1000,
+      limit,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      skip: () => !rateLimits,
+      message: { error: 'Too many requests. Please wait a minute and try again.' },
+    });
+  const loginLimiter = limiter(20);
+  const importLimiter = limiter(30);
 
   const q = {
     userByEmail: db.prepare('SELECT id, email, name FROM users WHERE email = ?'),
@@ -114,7 +156,7 @@ export function createApp(db, { staticDir } = {}) {
   });
 
   // ---- auth (mocked: seeded users, sign in by email, no password) ----
-  app.post('/api/login', (req, res) => {
+  app.post('/api/login', loginLimiter, (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const user = q.userByEmail.get(email);
     if (!user) throw new HttpError(401, 'Unknown user. Use one of the seeded accounts.');
@@ -176,7 +218,7 @@ export function createApp(db, { staticDir } = {}) {
 
   // ---- sharing (owner only) ----
   app.get('/api/documents/:id/shares', requireAuth, (req, res) => {
-    const { doc } = loadDoc(req, 'viewer');
+    const { doc } = loadDoc(req, 'owner');
     res.json({ shares: q.sharesFor.all(doc.id) });
   });
 
@@ -201,6 +243,7 @@ export function createApp(db, { staticDir } = {}) {
   // ---- file import: .txt / .md / .docx -> new document ----
   app.post(
     '/api/import',
+    importLimiter,
     requireAuth,
     upload.single('file'),
     wrap(async (req, res) => {
@@ -225,8 +268,8 @@ export function createApp(db, { staticDir } = {}) {
   // eslint-disable-next-line no-unused-vars
   app.use((err, _req, res, _next) => {
     if (err instanceof multer.MulterError) {
-      const msg = err.code === 'LIMIT_FILE_SIZE' ? 'File is larger than 5 MB' : err.message;
-      return res.status(400).json({ error: msg });
+      if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'File is larger than 5 MB' });
+      return res.status(400).json({ error: err.message });
     }
     if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Request is too large' });
     const status = err.status || 500;

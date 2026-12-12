@@ -217,3 +217,80 @@ test('sanitises dangerous HTML in imported Markdown', async () => {
   assert.match(res.data.document.content, /<h1>Imported<\/h1>/);
   assert.match(res.data.document.content, /<strong>bold<\/strong>/);
 });
+
+async function importFile(token, name, content) {
+  const form = new FormData();
+  form.append('file', new Blob([content]), name);
+  return api('/import', { token, method: 'POST', form });
+}
+
+test('import keeps Unicode filenames intact in the title', async () => {
+  const alice = await login('alice@example.com');
+  const res = await importFile(alice, 'ملاحظات 📄.md', '# hi');
+  assert.equal(res.status, 201);
+  assert.equal(res.data.document.title, 'ملاحظات 📄');
+});
+
+test('a corrupted .docx returns 400 with a clear message', async () => {
+  const alice = await login('alice@example.com');
+  const res = await importFile(alice, 'bad.docx', 'this is definitely not a zip file');
+  assert.equal(res.status, 400);
+  assert.equal(res.data.error, 'Could not read this .docx file.');
+});
+
+test('a file over the 5 MB upload limit returns 413', async () => {
+  const alice = await login('alice@example.com');
+  const res = await importFile(alice, 'big.txt', 'a'.repeat(5 * 1024 * 1024 + 1));
+  assert.equal(res.status, 413);
+  assert.match(res.data.error, /5 MB/);
+});
+
+test('share list is owner-only: editors and viewers get 403, others 404', async () => {
+  const alice = await login('alice@example.com');
+  const bob = await login('bob@example.com');
+  const carol = await login('carol@example.com');
+  const { id } = (await api('/documents', { token: alice, method: 'POST', body: { title: 'Members' } })).data.document;
+
+  assert.equal((await api(`/documents/${id}/shares`, { token: bob })).status, 404);
+  await api(`/documents/${id}/shares`, { token: alice, method: 'POST', body: { email: 'bob@example.com', role: 'viewer' } });
+  await api(`/documents/${id}/shares`, { token: alice, method: 'POST', body: { email: 'carol@example.com', role: 'editor' } });
+
+  assert.equal((await api(`/documents/${id}/shares`, { token: bob })).status, 403);
+  assert.equal((await api(`/documents/${id}/shares`, { token: carol })).status, 403);
+  const owner = await api(`/documents/${id}/shares`, { token: alice });
+  assert.equal(owner.status, 200);
+  assert.equal(owner.data.shares.length, 2);
+});
+
+test('sends security headers and no X-Powered-By', async () => {
+  const res = await fetch(`${base}/health`);
+  assert.equal(res.headers.get('x-powered-by'), null);
+  const csp = res.headers.get('content-security-policy');
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /style-src 'self' 'unsafe-inline'/);
+  assert.match(csp, /img-src 'self' data:/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+});
+
+test('rate limits /api/login when enabled (20 per minute)', async () => {
+  const limited = createApp(openDb(':memory:'), { rateLimits: true });
+  const srv = await new Promise((resolve) => {
+    const s = limited.listen(0, () => resolve(s));
+  });
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}/api/login`;
+    const attempt = () =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'alice@example.com' }),
+      });
+    for (let i = 0; i < 20; i++) assert.equal((await attempt()).status, 200);
+    const blocked = await attempt();
+    assert.equal(blocked.status, 429);
+    assert.match((await blocked.json()).error, /Too many requests/);
+  } finally {
+    srv.close();
+  }
+});
