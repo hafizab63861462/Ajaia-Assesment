@@ -2,10 +2,10 @@
 
 A small Google Docs-style slice: create and edit rich-text documents, import files, and share documents with other users (viewer or editor access). Everything persists in SQLite.
 
-**Live demo:** _<add deployment URL>_
+**Live demo:** https://ajaia-docs-ulll.onrender.com (the free tier sleeps when idle, so the first request can take about 50 seconds)
 **Walkthrough video:** see [VIDEO_URL.txt](VIDEO_URL.txt)
 
-## Demo accounts (mocked auth, no password)
+## Demo accounts (email-only sign-in, no password)
 
 | User | Email | Suggested use |
 |---|---|---|
@@ -21,7 +21,9 @@ To see sharing from both sides, use two browsers or a private window, one for ea
 - **Rich text (TipTap/ProseMirror):** bold, italic, underline, strikethrough, headings H1–H3, bulleted and numbered lists, blockquote, undo/redo, clear formatting. Keyboard shortcuts work (⌘B, ⌘I, ⌘U and so on).
 - **File import:** `.txt`, `.md` and `.docx` files (max 5 MB) are each converted into a **new** document. Markdown and Word headings, lists and bold or italic text are kept. Other file types are rejected with a clear message. The UI states the same limits.
 - **Sharing:** the owner shares by email with **Can edit** or **Can view** access, can change roles and can remove access. The home page separates **My documents** from **Shared with me** (with the owner's name and an access badge). Viewers get a read-only editor with no toolbar.
-- **Access control is enforced on the server.** Documents you can't access return 404, so their existence isn't revealed. Editors can't delete or re-share.
+- **Access control is enforced on the server.** Documents you can't access return 404, so their existence isn't revealed. Editors can't delete or re-share. Only the owner can see who a document is shared with.
+- **Concurrent edits are detected.** A save based on an out-of-date version gets a 409, and the editor offers to load the latest version.
+- **Hardening:** every stored HTML document passes an allow-list sanitiser, the server sends security headers including a strict CSP, and sign-in and import are rate-limited.
 
 ## Run locally
 
@@ -50,16 +52,18 @@ Sample files for trying the import are in [samples/](samples/).
 npm test
 ```
 
-These are API integration tests (`node:test` with an in-memory SQLite database). They cover authentication, the create/rename/edit/reopen round-trip with formatting preserved, validation, the sharing role matrix (owner, editor, viewer and no access, including revoking access), and file import including script stripping and unsupported types.
+There are 15 API integration tests (`node:test` with an in-memory SQLite database). They cover authentication, the create/rename/edit/reopen round-trip with formatting preserved, validation, the sharing role matrix including revoking access, stale-save conflicts (409), XSS sanitising, import edge cases (Unicode file names, corrupt .docx, oversized files), security headers and rate limiting.
 
 ## Deployment
 
-The app is a single Node process with no paid services.
+The app is a single Node process with no paid services. It's deployed on Render's free plan from `render.yaml` (build: `npm install && npm run build`, start: `npm start`, Node 22.x). Any host that runs Node 22.13 or later works the same way.
 
-- **Render (free):** connect the repo. `render.yaml` sets the build (`npm install && npm run build`) and start (`npm start`) commands.
-- Any host that runs Node 22.13 or later works the same way (Railway, Fly.io, a VM).
+## Known limitations
 
-> On Render's free plan the filesystem is ephemeral, so the SQLite file resets when the service redeploys or restarts. Data persists across page refreshes and normal use. For durable storage, attach a persistent disk and point `DB_PATH` at it.
+- **Data is temporary on the live demo.** Render's free-tier disk is ephemeral, so data resets on restart, on redeploy, or after about 15 minutes idle. The first request after idling takes about 50 seconds. For durable storage, attach a persistent disk and point `DB_PATH` at it, or move to Postgres.
+- **Auth is mocked.** There are no passwords, and sessions don't expire.
+- **Concurrent edits are detected but not merged.** A conflicting save gets a 409 and a "Load latest version" option. There is no real-time co-editing.
+- **No pagination** on document lists.
 
 ## Project layout
 
@@ -69,6 +73,7 @@ server/
   app.js          Express app: auth, documents, sharing, import, error handling
   db.js           SQLite schema and seeded users
   importers.js    .txt/.md/.docx → HTML
+  sanitize.js     allow-list HTML sanitiser used on every content write
 client/src/
   App.jsx         auth gate and hash router
   DocList.jsx     owned and shared lists, new document, import
@@ -76,6 +81,7 @@ client/src/
   ShareDialog.jsx share by email, change role, remove access
 test/api.test.js
 docs/ARCHITECTURE.md, docs/AI_WORKFLOW.md
+SUBMISSION.md, AUDIT_SUMMARY.md, VIDEO_URL.txt
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design decisions and tradeoffs.
