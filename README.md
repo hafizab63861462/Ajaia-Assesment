@@ -25,7 +25,7 @@ To see sharing from both sides, use two browsers or a private window, one for ea
 
 ## Run locally
 
-Requires **Node.js 22.5 or later** (it uses the built-in `node:sqlite` module, so there's no native build step).
+Requires **Node.js 22.13 or later** (it uses the built-in `node:sqlite` module, so there's no native build step).
 
 ```bash
 npm install          # server dependencies
@@ -57,7 +57,7 @@ These are API integration tests (`node:test` with an in-memory SQLite database).
 The app is a single Node process with no paid services.
 
 - **Render (free):** connect the repo. `render.yaml` sets the build (`npm install && npm run build`) and start (`npm start`) commands.
-- Any host that runs Node 22 or later works the same way (Railway, Fly.io, a VM).
+- Any host that runs Node 22.13 or later works the same way (Railway, Fly.io, a VM).
 
 > On Render's free plan the filesystem is ephemeral, so the SQLite file resets when the service redeploys or restarts. Data persists across page refreshes and normal use. For durable storage, attach a persistent disk and point `DB_PATH` at it.
 

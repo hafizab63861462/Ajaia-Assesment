@@ -5,7 +5,7 @@
   "description": "Lightweight collaborative document editor (Ajaia take-home)",
   "type": "module",
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.13"
   },
   "scripts": {
     "dev": "node --watch server/index.js",

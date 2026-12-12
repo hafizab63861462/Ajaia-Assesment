@@ -18,6 +18,8 @@ class HttpError extends Error {
 
 export function createApp(db, { staticDir } = {}) {
   const app = express();
+  // Keep `db` reachable: node:sqlite finalizes prepared statements when DatabaseSync is garbage-collected.
+  app.locals.db = db;
   app.use(express.json({ limit: '3mb' }));
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES } });
 
